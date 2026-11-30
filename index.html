@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Starky Gym — Offline</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="./icon.svg" alt="" class="brand-icon" />
+      <div class="brand-text">
+        <h1>Starky Gym</h1>
+        <span id="offlineBadge" class="badge badge-muted">Preparando offline…</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnWakeLock" class="icon-btn" title="Mantener pantalla encendida" aria-label="Mantener pantalla encendida">🔆</button>
+      <button id="btnTheme" class="icon-btn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">☀️</button>
+      <button id="btnOpenPacks" class="icon-btn icon-btn-accent" title="Importar paquete .zip" aria-label="Importar paquete">📦</button>
+    </div>
+  </header>
+
+  <main id="appMain" class="container">
+    <!-- Estado vacío inicial -->
+    <section id="emptyState" class="empty-card hidden">
+      <div class="empty-hero">🏋️</div>
+      <h2>Tu rutina 100% offline</h2>
+      <p class="muted">
+        Esta app no guarda datos en internet. Importa tu paquete privado <code>.zip</code> desde Google Drive antes de entrar al gimnasio y tendrás tus rutinas, vídeos con audio y cronómetro sin cobertura.
+      </p>
+      <ol class="steps-list">
+        <li>Genera tu <code>.zip</code> en Starky (hoy o semana completa).</li>
+        <li>Pulsa <strong>Importar paquete (.zip)</strong> y selecciónalo desde Drive / Descargas.</li>
+        <li>Activa modo avión y entrena con vídeos y descansos sin cobertura.</li>
+      </ol>
+      <label class="btn btn-primary btn-lg file-btn">
+        📦 Importar paquete (.zip)
+        <input id="fileInputEmpty" type="file" accept=".zip,application/zip,*/*" hidden />
+      </label>
+    </section>
+
+    <!-- Contenido principal cuando hay paquete -->
+    <section id="workoutApp" class="hidden">
+      <!-- Selector de días -->
+      <nav id="dayStrip" class="day-strip" aria-label="Días de la rutina"></nav>
+
+      <!-- Cabecera de sesión -->
+      <div id="sessionHeader" class="session-card"></div>
+
+      <!-- Pestañas internas -->
+      <div class="tabs-bar" role="tablist">
+        <button class="tab-btn active" data-tab="rutina" role="tab" aria-selected="true">Rutina</button>
+        <button class="tab-btn" data-tab="extras" role="tab" aria-selected="false" id="tabExtrasBtn">🔒 Extras</button>
+        <button class="tab-btn" data-tab="reporte" role="tab" aria-selected="false">📋 Reporte</button>
+      </div>
+
+      <!-- Vista 1: Rutina MJ Campos -->
+      <div id="viewRutina" class="tab-view"></div>
+
+      <!-- Vista 2: Extras confidenciales -->
+      <div id="viewExtras" class="tab-view hidden"></div>
+
+      <!-- Vista 3: Reporte y copiado a Starky -->
+      <div id="viewReporte" class="tab-view hidden"></div>
+    </section>
+  </main>
+
+  <!-- Barra flotante de cronómetro -->
+  <aside id="timerBar" class="timer-bar hidden" aria-live="polite">
+    <div class="timer-info">
+      <span id="timerLabel" class="timer-label">Descanso</span>
+      <strong id="timerClock" class="timer-clock">01:15</strong>
+    </div>
+    <div class="timer-controls">
+      <button id="btnTimerMinus" class="t-btn" aria-label="Restar 15 segundos">-15s</button>
+      <button id="btnTimerToggle" class="t-btn t-btn-primary" aria-label="Iniciar o pausar">▶</button>
+      <button id="btnTimerPlus" class="t-btn" aria-label="Sumar 15 segundos">+15s</button>
+      <button id="btnTimerReset" class="t-btn" aria-label="Reiniciar">↺</button>
+      <button id="btnTimerClose" class="t-btn t-btn-ghost" aria-label="Cerrar cronómetro">✕</button>
+    </div>
+  </aside>
+
+  <!-- Modal reproductor de vídeo offline -->
+  <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoTitle">
+    <div class="modal-backdrop" data-close="videoModal"></div>
+    <div class="modal-sheet modal-video">
+      <div class="modal-head">
+        <div>
+          <h3 id="videoTitle">Vídeo técnico</h3>
+          <span id="videoSub" class="muted small"></span>
+        </div>
+        <button class="icon-btn" data-close="videoModal" aria-label="Cerrar vídeo">✕</button>
+      </div>
+      <div class="video-wrap">
+        <video id="videoPlayer" controls playsinline preload="metadata"></video>
+      </div>
+      <div class="video-toolbar">
+        <div class="speed-group">
+          <button class="chip speed-btn" data-speed="0.5">0.5×</button>
+          <button class="chip speed-btn" data-speed="0.75">0.75×</button>
+          <button class="chip speed-btn active" data-speed="1">1×</button>
+        </div>
+        <button id="btnVideoLoop" class="chip" aria-pressed="false">🔁 Bucle: OFF</button>
+      </div>
+      <p id="videoNotes" class="video-notes hidden"></p>
+    </div>
+  </div>
+
+  <!-- Modal gestor de paquetes offline -->
+  <div id="packModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="packModalTitle">
+    <div class="modal-backdrop" data-close="packModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3 id="packModalTitle">Paquetes offline</h3>
+        <button class="icon-btn" data-close="packModal" aria-label="Cerrar">✕</button>
+      </div>
+
+      <div id="packStatusBox" class="pack-status-box"></div>
+
+      <div id="importProgressWrap" class="progress-wrap hidden">
+        <div class="progress-label">
+          <span id="importProgressText">Leyendo paquete…</span>
+          <span id="importProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="importProgressBar" class="progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div class="pack-actions">
+        <label class="btn btn-primary file-btn">
+          📦 Importar paquete (.zip)
+          <input id="fileInputModal" type="file" accept=".zip,application/zip,*/*" hidden />
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkAutoTimer" />
+          <span>Arrancar descanso automático al marcar serie</span>
+        </label>
+        <button id="btnClearVideos" class="btn btn-danger-outline">🗑️ Vaciar vídeos guardados</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="./zip-reader.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
