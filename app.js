@@ -718,14 +718,25 @@
           painOpts.push(`<option value="${p}" ${String(savedPain) === String(p) ? "selected" : ""}>Dolor ${p}/10</option>`);
         }
 
+        const metaBadges = [];
+        if (ej.carga_sugerida) {
+          metaBadges.push(`<span class="badge badge-load">🏋️ ${esc(ej.carga_sugerida)}</span>`);
+        }
+        if (ej.altura_sugerida) {
+          metaBadges.push(`<span class="badge badge-muted">📏 ${esc(ej.altura_sugerida)}</span>`);
+        }
+        if (ej.tempo) {
+          metaBadges.push(`<span class="badge badge-tempo">⏱ ${esc(ej.tempo)}</span>`);
+        }
+
         html += `
           <article class="ex-card ${allDone ? "done" : ""}">
             <div class="ex-head">
-              <div>
+              <div class="ex-head-main">
                 <h4 class="ex-name"><span class="ex-code">${esc(ej.codigo || "•")}</span>${esc(ej.nombre)}</h4>
                 ${ej.prescripcion ? `<div class="ex-presc">${esc(ej.prescripcion)}</div>` : ""}
+                ${metaBadges.length ? `<div class="ex-badges">${metaBadges.join("")}</div>` : ""}
               </div>
-              ${ej.carga_sugerida ? `<span class="badge badge-muted">${esc(ej.carga_sugerida)}</span>` : ""}
             </div>
 
             ${ej.notas && ej.notas.length ? `<p class="ex-notes">💡 ${esc(ej.notas.join(" · "))}</p>` : ""}

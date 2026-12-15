@@ -154,6 +154,16 @@ code {
   color: var(--purple);
 }
 
+.badge-load {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.badge-tempo {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
 /* Container */
 .container {
   max-width: 680px;
@@ -458,6 +468,22 @@ code {
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
+}
+
+.ex-head-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ex-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ex-badges .badge {
+  white-space: nowrap;
 }
 
 .ex-name {
