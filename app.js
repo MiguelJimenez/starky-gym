@@ -11,6 +11,7 @@
     pack: null,
     videoIndex: new Map(), // id -> size bytes
     selectedIndex: 0,
+    lastAutoDay: "",
     activeTab: "rutina",
     logs: new Map(), // sessionKey -> log object
     wakeLock: null,
@@ -176,7 +177,18 @@
     const [y, m, d] = fechaIso.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
     const dows = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
-    return { dow: dows[dt.getDay()], dom: String(d).padStart(2, "0") };
+    const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    return { dow: dows[dt.getDay()], dom: String(d).padStart(2, "0"), mon: months[m - 1] || "" };
+  }
+
+  function isoWeekLabel(fechaIso) {
+    const [y, m, d] = fechaIso.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dayNum = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((dt - yearStart) / 86400000 + 1) / 7);
+    return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
   }
 
   /* ===================== Audio Beep & Wake Lock ===================== */
@@ -290,6 +302,69 @@
 
   /* ===================== ZIP Import ===================== */
 
+  function mergeManifests(existingManifest, incomingManifest) {
+    const prevList =
+      existingManifest && Array.isArray(existingManifest.sesiones)
+        ? existingManifest.sesiones
+        : [];
+    const nextList = Array.isArray(incomingManifest.sesiones)
+      ? incomingManifest.sesiones
+      : [];
+
+    const byKey = new Map();
+    for (const s of prevList) {
+      byKey.set(sessionKey(s), s);
+    }
+
+    let added = 0;
+    let updated = 0;
+    for (const s of nextList) {
+      const k = sessionKey(s);
+      if (byKey.has(k)) {
+        updated += 1;
+      } else {
+        added += 1;
+      }
+      byKey.set(k, s);
+    }
+
+    const prio = { fuerza: 0, marcha: 1, auxiliar: 2 };
+    const mergedSesiones = Array.from(byKey.values()).sort((a, b) => {
+      if (a.fecha !== b.fecha) return a.fecha < b.fecha ? -1 : 1;
+      const pa = prio[a.clasificacion] ?? 9;
+      const pb = prio[b.clasificacion] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return String(a.workout_id || "").localeCompare(String(b.workout_id || ""));
+    });
+
+    const firstDate = mergedSesiones.length ? mergedSesiones[0].fecha : incomingManifest.rango?.inicio || "";
+    const lastDate = mergedSesiones.length
+      ? mergedSesiones[mergedSesiones.length - 1].fecha
+      : incomingManifest.rango?.fin || "";
+
+    let semanaIso = incomingManifest.semana_iso || "";
+    if (firstDate && lastDate) {
+      const wStart = isoWeekLabel(firstDate);
+      const wEnd = isoWeekLabel(lastDate);
+      semanaIso = wStart === wEnd ? wStart : `${wStart} a ${wEnd}`;
+    }
+
+    const mergedManifest = {
+      ...incomingManifest,
+      semana_iso: semanaIso,
+      rango: { inicio: firstDate, fin: lastDate },
+      total_sesiones: mergedSesiones.length,
+      sesiones: mergedSesiones,
+    };
+
+    return {
+      manifest: mergedManifest,
+      added,
+      updated,
+      preserved: prevList.length - updated,
+    };
+  }
+
   async function importZipFile(file) {
     if (!file) return;
     openModal("packModal");
@@ -311,8 +386,8 @@
       }
 
       const manifestText = await manifestEntry.getText();
-      const manifest = JSON.parse(manifestText);
-      if (!Array.isArray(manifest.sesiones)) {
+      const incomingManifest = JSON.parse(manifestText);
+      if (!Array.isArray(incomingManifest.sesiones)) {
         throw new Error("manifest.json no tiene el formato de sesiones esperado.");
       }
 
@@ -338,9 +413,14 @@
         progBar.style.width = `${pct}%`;
       }
 
+      const existingManifest = state.pack ? state.pack.manifest : null;
+      const merged = mergeManifests(existingManifest, incomingManifest);
+      const videoIndex = await idbListVideoMeta();
+      merged.manifest.total_videos = videoIndex.size;
+
       const packRecord = {
         key: "active",
-        manifest,
+        manifest: merged.manifest,
         fileName: file.name,
         importedAt: new Date().toISOString(),
         totalVideoBytes,
@@ -348,19 +428,28 @@
       await idbPut("packs", packRecord);
 
       state.pack = packRecord;
-      state.videoIndex = await idbListVideoMeta();
+      state.videoIndex = videoIndex;
+      state.lastAutoDay = todayIso();
       selectBestDay();
 
-      progText.textContent = `¡Listo! ${manifest.total_sesiones} sesiones y ${importedVideos} vídeos offline.`;
+      const mergeMsg =
+        merged.preserved > 0
+          ? `¡Listo! +${merged.added} nuevas (${merged.manifest.total_sesiones} totales) y ${importedVideos} vídeos.`
+          : `¡Listo! ${merged.manifest.total_sesiones} sesiones y ${importedVideos} vídeos offline.`;
+      progText.textContent = mergeMsg;
       progPct.textContent = "100%";
       progBar.style.width = "100%";
 
-      renderAll();
-      showToast(`Paquete importado (${importedVideos} vídeos offline)`);
+      renderAll({ scrollDay: true });
+      showToast(
+        merged.preserved > 0
+          ? `Fusionado: +${merged.added} sesiones (${merged.preserved} previas conservadas)`
+          : `Paquete importado (${importedVideos} vídeos offline)`
+      );
       setTimeout(() => {
         closeModal("packModal");
         progWrap.classList.add("hidden");
-      }, 900);
+      }, 950);
     } catch (err) {
       console.error(err);
       progText.textContent = `Error: ${err.message || err}`;
@@ -368,20 +457,22 @@
     }
   }
 
-  function selectBestDay() {
+  function findBestDayIndex() {
     if (!state.pack || !state.pack.manifest.sesiones.length) {
-      state.selectedIndex = 0;
-      return;
+      return 0;
     }
     const today = todayIso();
     const list = state.pack.manifest.sesiones;
     const exact = list.findIndex((s) => s.fecha === today);
     if (exact >= 0) {
-      state.selectedIndex = exact;
-      return;
+      return exact;
     }
     const next = list.findIndex((s) => s.fecha >= today);
-    state.selectedIndex = next >= 0 ? next : 0;
+    return next >= 0 ? next : list.length - 1;
+  }
+
+  function selectBestDay() {
+    state.selectedIndex = findBestDayIndex();
   }
 
   /* ===================== Video Modal ===================== */
@@ -448,23 +539,41 @@
     return { done, total };
   }
 
-  function renderDayStrip() {
+  function scrollActiveDayIntoView(smooth = false) {
+    const strip = $("dayStrip");
+    if (!strip) return;
+    const activeBtn = strip.querySelector(".day-pill.active");
+    if (!activeBtn) return;
+    requestAnimationFrame(() => {
+      const targetLeft = Math.max(0, activeBtn.offsetLeft - 8);
+      if (typeof strip.scrollTo === "function") {
+        strip.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "auto" });
+      } else {
+        strip.scrollLeft = targetLeft;
+      }
+    });
+  }
+
+  function renderDayStrip(options = {}) {
     const strip = $("dayStrip");
     const sesiones = state.pack.manifest.sesiones;
     const today = todayIso();
+    const prevScrollLeft = strip.scrollLeft;
 
     strip.innerHTML = sesiones
       .map((s, idx) => {
-        const { dow, dom } = formatDayPill(s.fecha);
-        const icon = s.clasificacion === "fuerza" ? "🏋️" : "🚶";
+        const { dow, dom, mon } = formatDayPill(s.fecha);
+        const isCaCo = s.clasificacion === "auxiliar" || /caco/i.test(s.titulo || "");
+        const icon = s.clasificacion === "fuerza" ? "🏋️" : isCaCo ? "🏃" : "🚶";
         const log = getOrInitLog(s);
         const prog = countSessionProgress(s, log);
         const completeMark = prog.total > 0 && prog.done === prog.total ? "✓" : "";
-        const isToday = s.fecha === today ? " · Hoy" : "";
+        const isToday = s.fecha === today;
+        const isPast = s.fecha < today;
         return `
-          <button class="day-pill ${idx === state.selectedIndex ? "active" : ""}" data-day-idx="${idx}">
-            <span class="dow">${dow}${isToday}</span>
-            <span class="dom">${dom}</span>
+          <button class="day-pill ${idx === state.selectedIndex ? "active" : ""} ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""}" data-day-idx="${idx}">
+            <span class="dow">${isToday ? "HOY" : dow}</span>
+            <span class="dom">${dom} <small class="mon">${mon}</small></span>
             <span class="kind">${icon} ${completeMark}</span>
           </button>
         `;
@@ -474,30 +583,47 @@
     strip.querySelectorAll("[data-day-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.selectedIndex = Number(btn.dataset.dayIdx);
-        renderCurrentSession();
+        renderCurrentSession({ scrollDay: false });
       });
     });
+
+    if (options.scrollDay) {
+      scrollActiveDayIntoView(Boolean(options.smooth));
+    } else {
+      strip.scrollLeft = prevScrollLeft;
+    }
   }
 
   function renderSessionHeader(session, log) {
     const prog = countSessionProgress(session, log);
     const pct = prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
     const durBadge = session.duracion_plan_min ? `<span class="badge badge-muted">⏱ ${session.duracion_plan_min} min</span>` : "";
+    const isCaCo = session.clasificacion === "auxiliar" || /caco/i.test(session.titulo || "");
     const tipoBadge =
       session.clasificacion === "fuerza"
         ? `<span class="badge badge-ok">Fuerza</span>`
+        : isCaCo
+        ? `<span class="badge badge-purple">CaCo</span>`
         : `<span class="badge badge-warn">Marcha / Pie</span>`;
+    const bestIdx = findBestDayIndex();
+    const isToday = session.fecha === todayIso();
+    const showJumpToday = bestIdx !== state.selectedIndex;
 
     $("sessionHeader").innerHTML = `
       <div class="session-top">
         <div>
           <h2 class="session-title">${esc(session.titulo)}</h2>
           <div class="session-meta">
-            <span class="badge badge-muted">📅 ${esc(session.fecha)}</span>
+            <span class="badge ${isToday ? "badge-ok" : "badge-muted"}">📅 ${esc(session.fecha)}${isToday ? " · Hoy" : ""}</span>
             ${tipoBadge}
             ${durBadge}
           </div>
         </div>
+        ${
+          showJumpToday
+            ? `<button id="btnJumpToday" class="chip chip-today" title="Volver al día actual">📍 Hoy</button>`
+            : ""
+        }
       </div>
       ${session.objetivo ? `<div class="objetivo-box"><strong>Objetivo:</strong> ${esc(session.objetivo)}</div>` : ""}
       ${
@@ -512,6 +638,14 @@
           : ""
       }
     `;
+
+    const jumpBtn = $("btnJumpToday");
+    if (jumpBtn) {
+      jumpBtn.addEventListener("click", () => {
+        selectBestDay();
+        renderCurrentSession({ scrollDay: true, smooth: true });
+      });
+    }
 
     const extra = session.extra_tren_superior || {};
     $("tabExtrasBtn").textContent = extra.toca ? `🔒 Extras (${extra.clave})` : "🔒 Extras";
@@ -915,9 +1049,9 @@
     });
   }
 
-  function renderCurrentSession() {
+  function renderCurrentSession(options = {}) {
     if (!state.pack || !state.pack.manifest.sesiones.length) return;
-    renderDayStrip();
+    renderDayStrip(options);
     const session = state.pack.manifest.sesiones[state.selectedIndex] || state.pack.manifest.sesiones[0];
     const log = getOrInitLog(session);
     renderSessionHeader(session, log);
@@ -935,21 +1069,23 @@
       box.innerHTML = `<strong>Sin paquete cargado.</strong><br /><span class="muted">Importa un archivo .zip generado por Starky para entrenar offline.</span>`;
     } else {
       const m = state.pack.manifest;
+      const rangoTxt =
+        m.rango && m.rango.inicio && m.rango.fin ? `${m.rango.inicio} → ${m.rango.fin}` : m.semana_iso || "";
       box.innerHTML = `
-        <strong>Paquete activo:</strong> ${esc(state.pack.fileName || m.pack_id)}<br />
-        <span class="muted">Semana ${esc(m.semana_iso)} · ${m.total_sesiones} sesiones · ${state.videoIndex.size} vídeos guardados (${fmtMb(totalBytes)})</span><br />
-        <span class="muted small">Importado: ${esc((state.pack.importedAt || "").replace("T", " ").slice(0, 16))}</span>
+        <strong>Calendario activo:</strong> ${esc(rangoTxt)}<br />
+        <span class="muted">${m.total_sesiones} sesiones (${esc(m.semana_iso)}) · ${state.videoIndex.size} vídeos guardados (${fmtMb(totalBytes)})</span><br />
+        <span class="muted small">Último .zip: ${esc(state.pack.fileName || m.pack_id)} · ${esc((state.pack.importedAt || "").replace("T", " ").slice(0, 16))}</span>
       `;
     }
   }
 
-  function renderAll() {
+  function renderAll(options = {}) {
     const hasPack = Boolean(state.pack && state.pack.manifest && state.pack.manifest.sesiones.length);
     $("emptyState").classList.toggle("hidden", hasPack);
     $("workoutApp").classList.toggle("hidden", !hasPack);
     renderPackStatus();
     if (hasPack) {
-      renderCurrentSession();
+      renderCurrentSession(options);
     }
   }
 
@@ -996,7 +1132,14 @@
       return;
     }
     try {
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      });
       const reg = await navigator.serviceWorker.register("./sw.js");
+      reg.update().catch(() => {});
       await navigator.serviceWorker.ready;
       badge.textContent = "● Offline listo";
       badge.className = "badge badge-ok";
@@ -1088,6 +1231,16 @@
       renderAll();
       showToast("Vídeos borrados de la caché local");
     });
+    // Auto-saltar al día actual si se vuelve a abrir la app al día siguiente
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      const nowDay = todayIso();
+      if (nowDay !== state.lastAutoDay && state.pack && state.pack.manifest.sesiones.length) {
+        state.lastAutoDay = nowDay;
+        selectBestDay();
+        renderCurrentSession({ scrollDay: true });
+      }
+    });
   }
 
   async function init() {
@@ -1097,8 +1250,9 @@
     state.pack = await idbGet("packs", "active");
     state.videoIndex = await idbListVideoMeta();
     state.logs = await idbGetAllLogs();
+    state.lastAutoDay = todayIso();
     selectBestDay();
-    renderAll();
+    renderAll({ scrollDay: true });
     registerSw();
   }
 

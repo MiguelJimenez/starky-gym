@@ -1,4 +1,4 @@
-const CACHE_NAME = "starky-gym-shell-v2";
+const CACHE_NAME = "starky-gym-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -16,6 +16,12 @@ self.addEventListener("install", (event) => {
     caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS))
   );
   self.skipWaiting();
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {

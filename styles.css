@@ -232,6 +232,7 @@ code {
 
 /* Day Strip */
 .day-strip {
+  position: relative;
   display: flex;
   gap: 8px;
   overflow-x: auto;
@@ -264,6 +265,23 @@ code {
   background: color-mix(in srgb, var(--accent) 18%, var(--surface));
 }
 
+.day-pill.is-today {
+  border-color: color-mix(in srgb, var(--ok) 75%, var(--border));
+}
+
+.day-pill.is-today .dow {
+  color: var(--ok);
+}
+
+.day-pill.is-today.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.day-pill.is-past:not(.active) {
+  opacity: 0.72;
+}
+
 .day-pill .dow {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -276,8 +294,24 @@ code {
   font-weight: 800;
 }
 
+.day-pill .mon {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
 .day-pill .kind {
   font-size: 0.75rem;
+}
+
+.chip-today {
+  flex: 0 0 auto;
+  border-color: color-mix(in srgb, var(--ok) 65%, var(--border));
+  background: color-mix(in srgb, var(--ok) 16%, var(--surface));
+  color: var(--ok);
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 /* Session Header Card */
