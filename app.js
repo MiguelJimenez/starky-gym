@@ -5,6 +5,78 @@
   const DB_VERSION = 1;
   const PREF_THEME = "starky_gym_theme";
   const PREF_AUTO_TIMER = "starky_gym_auto_timer";
+  const PREF_EX_HISTORY = "starky_gym_ex_history_v1";
+
+  function loadExHistory() {
+    try {
+      return JSON.parse(localStorage.getItem(PREF_EX_HISTORY) || "{}") || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveExHistory(map) {
+    try {
+      localStorage.setItem(PREF_EX_HISTORY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function persistSessionToExHistory(session, log) {
+    const hist = loadExHistory();
+    const hoy = todayIso();
+    let changed = false;
+    (session.bloques || []).forEach((blk, bi) => {
+      (blk.ejercicios || []).forEach((ej, ei) => {
+        const exKey = `${bi}-${ei}`;
+        const hKey = ej.clave_ej || ej.nombre;
+        const load = (log.loads[exKey] || "").trim();
+        const rir = (log.rirs && log.rirs[exKey]) || "";
+        const pain = log.pains[exKey];
+        const series = ej.series || 1;
+        let done = 0;
+        for (let si = 0; si < series; si++) {
+          if (log.sets[`${bi}-${ei}-${si}`]) done += 1;
+        }
+        if (done > 0 || load || rir) {
+          const parts = [hoy];
+          if (load) parts.push(load);
+          parts.push(`${done}/${series} ser`);
+          if (rir) parts.push(`RIR ${rir}`);
+          if (pain !== "" && pain !== undefined) parts.push(`dolor ${pain}/10`);
+          hist[hKey] = parts.join(" · ");
+          changed = true;
+        }
+      });
+    });
+    if (changed) saveExHistory(hist);
+  }
+
+  function evaluateSemaforo(log, maxExPain) {
+    const gPain = log.globalPain !== "" ? Number(log.globalPain) : maxExPain !== null ? maxExPain : 0;
+    const sPain = log.stairsPain !== "" ? Number(log.stairsPain) : null;
+    if (log.flagNocturno || log.flagDerrame || gPain >= 4 || (sPain !== null && sPain >= 4)) {
+      return {
+        color: "ROJO",
+        cls: "semaforo-rojo",
+        emoji: "🔴",
+        texto: "ROJO — Parar impacto 5–7 días (mantener Sesión C / movilidad sin carga PFJ) y retroceder 1–2 escalones al volver.",
+      };
+    }
+    if (gPain === 3 || sPain === 3 || log.flag24h) {
+      return {
+        color: "AMBAR",
+        cls: "semaforo-ambar",
+        emoji: "🟡",
+        texto: "ÁMBAR — Congelar escalón (NO subir CaCo ni carga) y meter 1–2 días sin impacto hasta volver a Verde.",
+      };
+    }
+    return {
+      color: "VERDE",
+      cls: "semaforo-verde",
+      emoji: "🟢",
+      texto: "VERDE — Seguimos plan. Techo de reps a RIR 1–2 en 2 sesiones seguidas → subir carga/puente.",
+    };
+  }
 
   const state = {
     db: null,
@@ -144,6 +216,7 @@
         titulo: session.titulo,
         sets: {}, // "bIdx-eIdx-sIdx": true
         loads: {}, // "bIdx-eIdx": "10/10 kg"
+        rirs: {}, // "bIdx-eIdx": "2"
         pains: {}, // "bIdx-eIdx": 0..10
         notes: {}, // "bIdx-eIdx": "..."
         extraSets: {}, // "sIdx": true
@@ -151,12 +224,17 @@
         extraNotes: "",
         globalPain: "",
         stairsPain: "",
+        flagDerrame: false,
+        flagNocturno: false,
+        flag24h: false,
         progressScore: "2",
         generalNotes: "",
         updatedAt: new Date().toISOString(),
       });
     }
-    return state.logs.get(key);
+    const obj = state.logs.get(key);
+    if (!obj.rirs) obj.rirs = {};
+    return obj;
   }
 
   async function saveLog(session) {
@@ -303,6 +381,25 @@
   /* ===================== ZIP Import ===================== */
 
   function mergeManifests(existingManifest, incomingManifest) {
+    // En modo "propio" (plantillas A/B/C sin fecha fija), sustituir limpiamente sin mezclar fechas viejas de TP
+    if (
+      incomingManifest.modo === "propio" ||
+      incomingManifest.sistema === "propio" ||
+      (existingManifest && (existingManifest.modo === "propio" || existingManifest.sistema === "propio"))
+    ) {
+      const nextList = Array.isArray(incomingManifest.sesiones) ? incomingManifest.sesiones : [];
+      return {
+        manifest: {
+          ...incomingManifest,
+          total_sesiones: nextList.length,
+          sesiones: nextList,
+        },
+        added: nextList.length,
+        updated: 0,
+        preserved: 0,
+      };
+    }
+
     const prevList =
       existingManifest && Array.isArray(existingManifest.sesiones)
         ? existingManifest.sesiones
@@ -461,8 +558,11 @@
     if (!state.pack || !state.pack.manifest.sesiones.length) {
       return 0;
     }
-    const today = todayIso();
     const list = state.pack.manifest.sesiones;
+    if (list[0] && list[0].es_plantilla) {
+      return Math.min(state.selectedIndex || 0, list.length - 1);
+    }
+    const today = todayIso();
     const exact = list.findIndex((s) => s.fecha === today);
     if (exact >= 0) {
       return exact;
@@ -562,12 +662,23 @@
 
     strip.innerHTML = sesiones
       .map((s, idx) => {
-        const { dow, dom, mon } = formatDayPill(s.fecha);
-        const isCaCo = s.clasificacion === "auxiliar" || /caco/i.test(s.titulo || "");
-        const icon = s.clasificacion === "fuerza" ? "🏋️" : isCaCo ? "🏃" : "🚶";
         const log = getOrInitLog(s);
         const prog = countSessionProgress(s, log);
         const completeMark = prog.total > 0 && prog.done === prog.total ? "✓" : "";
+        if (s.es_plantilla) {
+          const code = s.codigo_sesion || String(idx + 1);
+          const icon = code === "C" ? "💪" : "🏋️";
+          return `
+            <button class="day-pill ${idx === state.selectedIndex ? "active" : ""}" data-day-idx="${idx}">
+              <span class="dow">${code === "C" ? "BONUS" : "NÚCLEO"}</span>
+              <span class="dom">${esc(s.etiqueta_corta || s.titulo)}</span>
+              <span class="kind">${icon} ${completeMark}</span>
+            </button>
+          `;
+        }
+        const { dow, dom, mon } = formatDayPill(s.fecha);
+        const isCaCo = s.clasificacion === "auxiliar" || /caco/i.test(s.titulo || "");
+        const icon = s.clasificacion === "fuerza" ? "🏋️" : isCaCo ? "🏃" : "🚶";
         const isToday = s.fecha === today;
         const isPast = s.fecha < today;
         return `
@@ -606,21 +717,24 @@
         ? `<span class="badge badge-purple">CaCo</span>`
         : `<span class="badge badge-warn">Marcha / Pie</span>`;
     const bestIdx = findBestDayIndex();
-    const isToday = session.fecha === todayIso();
-    const showJumpToday = bestIdx !== state.selectedIndex;
+    const isPropio = session.sistema === "propio" || Boolean(session.es_plantilla);
+    const isToday = !isPropio && session.fecha === todayIso();
+    const showJumpToday = !isPropio && bestIdx !== state.selectedIndex;
 
     $("sessionHeader").innerHTML = `
       <div class="session-top">
         <div>
           <h2 class="session-title">${esc(session.titulo)}</h2>
           <div class="session-meta">
-            <span class="badge ${isToday ? "badge-ok" : "badge-muted"}">📅 ${esc(session.fecha)}${isToday ? " · Hoy" : ""}</span>
+            <span class="badge ${isToday || isPropio ? "badge-ok" : "badge-muted"}">📅 ${esc(isPropio ? `${todayIso()} · Bolsa 4+1` : session.fecha)}${isToday ? " · Hoy" : ""}</span>
             ${tipoBadge}
             ${durBadge}
           </div>
         </div>
         ${
-          showJumpToday
+          isPropio
+            ? `<button id="btnResetSession" class="chip" title="Guardar historial y limpiar marcas para empezar nueva sesión">↺ Nueva</button>`
+            : showJumpToday
             ? `<button id="btnJumpToday" class="chip chip-today" title="Volver al día actual">📍 Hoy</button>`
             : ""
         }
@@ -647,8 +761,38 @@
       });
     }
 
+    const resetBtn = $("btnResetSession");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", async () => {
+        if (!confirm("¿Guardar las cargas en «Última vez» y reiniciar las casillas para empezar esta sesión limpia?")) {
+          return;
+        }
+        persistSessionToExHistory(session, log);
+        log.sets = {};
+        log.pains = {};
+        log.rirs = {};
+        log.notes = {};
+        log.globalPain = "";
+        log.stairsPain = "";
+        log.flagDerrame = false;
+        log.flagNocturno = false;
+        log.flag24h = false;
+        log.generalNotes = "";
+        await saveLog(session);
+        renderCurrentSession({ scrollDay: false });
+        showToast("Historial guardado · Sesión limpia lista");
+      });
+    }
+
     const extra = session.extra_tren_superior || {};
-    $("tabExtrasBtn").textContent = extra.toca ? `🔒 Extras (${extra.clave})` : "🔒 Extras";
+    const tabExtrasBtn = $("tabExtrasBtn");
+    if (isPropio) {
+      tabExtrasBtn.classList.add("hidden");
+      if (state.activeTab === "extras") state.activeTab = "rutina";
+    } else {
+      tabExtrasBtn.classList.remove("hidden");
+      tabExtrasBtn.textContent = extra.toca ? `🔒 Extras (${extra.clave})` : "🔒 Extras";
+    }
   }
 
   function renderRutinaView(session, log) {
@@ -690,8 +834,11 @@
         const allDone = doneSets === series;
         const exKey = `${bi}-${ei}`;
         const savedLoad = log.loads[exKey] ?? (ej.carga_sugerida || "");
+        const savedRir = (log.rirs && log.rirs[exKey]) || "";
         const savedPain = log.pains[exKey] ?? "";
         const savedNote = log.notes[exKey] ?? "";
+        const exHistory = loadExHistory();
+        const lastRef = exHistory[ej.clave_ej || ej.nombre] || ej.ultima_ref || "";
 
         const vimeoId = ej.vimeo ? ej.vimeo.id : null;
         const hasOfflineVid = vimeoId && state.videoIndex.has(vimeoId);
@@ -718,6 +865,11 @@
           painOpts.push(`<option value="${p}" ${String(savedPain) === String(p) ? "selected" : ""}>Dolor ${p}/10</option>`);
         }
 
+        const rirOpts = ['<option value="">RIR —</option>'];
+        ["0", "1", "2", "3", "4+"].forEach((rv) => {
+          rirOpts.push(`<option value="${rv}" ${String(savedRir) === rv ? "selected" : ""}>RIR ${rv}</option>`);
+        });
+
         const metaBadges = [];
         if (ej.carga_sugerida) {
           metaBadges.push(`<span class="badge badge-load">🏋️ ${esc(ej.carga_sugerida)}</span>`);
@@ -728,6 +880,14 @@
         if (ej.tempo) {
           metaBadges.push(`<span class="badge badge-tempo">⏱ ${esc(ej.tempo)}</span>`);
         }
+        if (ej.rir_objetivo) {
+          metaBadges.push(`<span class="badge badge-rir">🎯 ${esc(ej.rir_objetivo)}</span>`);
+        }
+        if (ej.superserie) {
+          metaBadges.push(`<span class="badge badge-ss">🔗 ${esc(ej.superserie)}</span>`);
+        }
+
+        const isPropio = session.sistema === "propio" || Boolean(session.es_plantilla);
 
         html += `
           <article class="ex-card ${allDone ? "done" : ""}">
@@ -736,6 +896,7 @@
                 <h4 class="ex-name"><span class="ex-code">${esc(ej.codigo || "•")}</span>${esc(ej.nombre)}</h4>
                 ${ej.prescripcion ? `<div class="ex-presc">${esc(ej.prescripcion)}</div>` : ""}
                 ${metaBadges.length ? `<div class="ex-badges">${metaBadges.join("")}</div>` : ""}
+                ${lastRef ? `<div class="ex-last-ref">🕒 Última vez: ${esc(lastRef)}</div>` : ""}
               </div>
             </div>
 
@@ -758,14 +919,19 @@
               }
             </div>
 
-            <div class="ex-inputs">
-              <input class="field-input" type="text" data-load-key="${exKey}" value="${esc(savedLoad)}" placeholder="Peso / carga (ej. kb 8 kg, 10/10 kg…)" />
+            <div class="${isPropio ? "ex-inputs-3" : "ex-inputs"}">
+              <input class="field-input" type="text" data-load-key="${exKey}" value="${esc(savedLoad)}" placeholder="Peso / carga…" />
+              ${
+                isPropio
+                  ? `<select class="field-select" data-rir-key="${exKey}" aria-label="RIR real">${rirOpts.join("")}</select>`
+                  : ""
+              }
               <select class="field-select pain-select ${painClass}" data-pain-key="${exKey}" aria-label="Dolor 0 a 10">
                 ${painOpts.join("")}
               </select>
             </div>
             <div style="margin-top:6px;">
-              <input class="field-input" type="text" data-note-key="${exKey}" value="${esc(savedNote)}" placeholder="Nota rápida de sensaciones…" />
+              <input class="field-input" type="text" data-note-key="${exKey}" value="${esc(savedNote)}" placeholder="Nota rápida (reps hechas, sensaciones…)" />
             </div>
           </article>
         `;
@@ -824,6 +990,13 @@
     container.querySelectorAll("[data-load-key]").forEach((inp) => {
       inp.addEventListener("input", async () => {
         log.loads[inp.dataset.loadKey] = inp.value.trim();
+        await saveLog(session);
+      });
+    });
+
+    container.querySelectorAll("[data-rir-key]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        log.rirs[sel.dataset.rirKey] = sel.value;
         await saveLog(session);
       });
     });
@@ -926,6 +1099,48 @@
       .map(Number);
     const maxExPain = painsLogged.length ? Math.max(...painsLogged) : null;
     const globalPain = log.globalPain !== "" ? log.globalPain : maxExPain !== null ? String(maxExPain) : "0";
+    const isPropio = session.sistema === "propio" || Boolean(session.es_plantilla);
+
+    if (isPropio) {
+      const sem = evaluateSemaforo(log, maxExPain);
+      const fechaHoy = todayIso();
+      const lines = [
+        `Anota el entreno de hoy (${fechaHoy}) — Sistema Propio ${session.etiqueta_corta || session.titulo}:`,
+        `- Sesión: ${session.codigo_sesion || session.etiqueta_corta}`,
+        `- Series completadas: ${prog.done}/${prog.total}`,
+        `- Molestia global actividad: ${globalPain}/10`,
+        `- Semáforo Starky Gym: ${sem.emoji} ${sem.color}`,
+      ];
+      if (log.stairsPain !== "") lines.push(`- Molestia escaleras: ${log.stairsPain}/10`);
+      if (log.flagDerrame) lines.push(`- ALERTA: Derrame articular detectado`);
+      if (log.flagNocturno) lines.push(`- ALERTA: Dolor nocturno / en reposo`);
+      if (log.flag24h) lines.push(`- Reacción / rigidez >24 h`);
+
+      const detalleEj = [];
+      (session.bloques || []).forEach((blk, bi) => {
+        (blk.ejercicios || []).forEach((ej, ei) => {
+          const exKey = `${bi}-${ei}`;
+          const load = (log.loads[exKey] || "").trim();
+          const rir = (log.rirs && log.rirs[exKey]) || "";
+          const pain = log.pains[exKey];
+          const note = (log.notes[exKey] || "").trim();
+          if (load || rir || (pain !== "" && pain !== undefined && Number(pain) > 0) || note) {
+            const parts = [`[${ej.codigo}] ${ej.nombre}`];
+            if (load) parts.push(`carga: ${load}`);
+            if (rir) parts.push(`RIR ${rir}`);
+            if (pain !== "" && pain !== undefined) parts.push(`molestia ${pain}/10`);
+            if (note) parts.push(note);
+            detalleEj.push(`  · ${parts.join(" | ")}`);
+          }
+        });
+      });
+      if (detalleEj.length) {
+        lines.push("- Cargas, RIR y sensaciones:");
+        lines.push(...detalleEj);
+      }
+      if (log.generalNotes) lines.push(`- Comentarios: ${log.generalNotes}`);
+      return lines.join("\n");
+    }
 
     const lines = [
       `Anota el entreno de hoy (${session.fecha}) — ${session.titulo} (ID TP: ${session.workout_id || "—"}):`,
@@ -988,9 +1203,20 @@
     };
 
     const preview = buildStarkyReport(session, log);
+    const isPropio = session.sistema === "propio" || Boolean(session.es_plantilla);
+    const painsLogged = Object.values(log.pains)
+      .filter((v) => v !== "" && v !== null && v !== undefined)
+      .map(Number);
+    const maxExPain = painsLogged.length ? Math.max(...painsLogged) : null;
+    const sem = evaluateSemaforo(log, maxExPain);
 
     container.innerHTML = `
       <div class="form-card">
+        ${
+          isPropio
+            ? `<div id="semaforoBanner" class="semaforo-banner ${sem.cls}"><strong>${sem.emoji} Semáforo Híbrido:</strong> ${esc(sem.texto)}</div>`
+            : ""
+        }
         <div class="form-grid-2">
           <div>
             <label class="field-label" for="selGlobalPain">Molestia global (0-10)</label>
@@ -1001,29 +1227,46 @@
             <select id="selStairsPain" class="field-select">${painOpts(log.stairsPain)}</select>
           </div>
         </div>
-        <div>
-          <label class="field-label" for="selScore">¿Te hace avanzar hacia tus objetivos? (MJ #4)</label>
-          <select id="selScore" class="field-select">
-            <option value="1" ${log.progressScore === "1" ? "selected" : ""}>1 — Poco</option>
-            <option value="2" ${log.progressScore === "2" ? "selected" : ""}>2 — Bastante</option>
-            <option value="3" ${log.progressScore === "3" ? "selected" : ""}>3 — Mucho</option>
-          </select>
-        </div>
+        ${
+          isPropio
+            ? `<div>
+                <span class="field-label">Banderas clínicas 24 h (Biblia Científica)</span>
+                <div class="flags-row">
+                  <label class="flag-check"><input type="checkbox" id="chkFlag24h" ${log.flag24h ? "checked" : ""} /> Reacción >24 h</label>
+                  <label class="flag-check"><input type="checkbox" id="chkFlagDerrame" ${log.flagDerrame ? "checked" : ""} /> Derrame</label>
+                  <label class="flag-check"><input type="checkbox" id="chkFlagNocturno" ${log.flagNocturno ? "checked" : ""} /> Dolor nocturno</label>
+                </div>
+              </div>`
+            : `<div>
+                <label class="field-label" for="selScore">¿Te hace avanzar hacia tus objetivos? (MJ #4)</label>
+                <select id="selScore" class="field-select">
+                  <option value="1" ${log.progressScore === "1" ? "selected" : ""}>1 — Poco</option>
+                  <option value="2" ${log.progressScore === "2" ? "selected" : ""}>2 — Bastante</option>
+                  <option value="3" ${log.progressScore === "3" ? "selected" : ""}>3 — Mucho</option>
+                </select>
+              </div>`
+        }
         <div>
           <label class="field-label" for="txtGeneralNotes">Comentarios de la sesión</label>
-          <textarea id="txtGeneralNotes" class="field-textarea" placeholder="Sensaciones generales, dudas técnicas para MJ…">${esc(log.generalNotes || "")}</textarea>
+          <textarea id="txtGeneralNotes" class="field-textarea" placeholder="${isPropio ? "Sensaciones generales, si tocaste techo de reps para subir carga…" : "Sensaciones generales, dudas técnicas para MJ…"}">${esc(log.generalNotes || "")}</textarea>
         </div>
         <div>
           <span class="field-label">Vista previa para pegar en Starky</span>
           <div id="reportPreview" class="report-preview">${esc(preview)}</div>
         </div>
-        <button id="btnCopyReport" class="btn btn-ok btn-lg">📋 Copiar reporte para Starky</button>
+        <button id="btnCopyReport" class="btn btn-ok btn-lg">${isPropio ? "📋 Guardar historial y copiar parte para Starky" : "📋 Copiar reporte para Starky"}</button>
       </div>
     `;
 
     const refreshPreview = async () => {
       await saveLog(session);
       $("reportPreview").textContent = buildStarkyReport(session, log);
+      const sb = $("semaforoBanner");
+      if (sb) {
+        const s2 = evaluateSemaforo(log, maxExPain);
+        sb.className = `semaforo-banner ${s2.cls}`;
+        sb.innerHTML = `<strong>${s2.emoji} Semáforo Híbrido:</strong> ${esc(s2.texto)}`;
+      }
     };
 
     $("selGlobalPain").addEventListener("change", (e) => {
@@ -1034,16 +1277,33 @@
       log.stairsPain = e.target.value;
       refreshPreview();
     });
-    $("selScore").addEventListener("change", (e) => {
-      log.progressScore = e.target.value;
-      refreshPreview();
-    });
+    if ($("selScore")) {
+      $("selScore").addEventListener("change", (e) => {
+        log.progressScore = e.target.value;
+        refreshPreview();
+      });
+    }
+    if ($("chkFlag24h")) {
+      $("chkFlag24h").addEventListener("change", (e) => {
+        log.flag24h = e.target.checked;
+        refreshPreview();
+      });
+      $("chkFlagDerrame").addEventListener("change", (e) => {
+        log.flagDerrame = e.target.checked;
+        refreshPreview();
+      });
+      $("chkFlagNocturno").addEventListener("change", (e) => {
+        log.flagNocturno = e.target.checked;
+        refreshPreview();
+      });
+    }
     $("txtGeneralNotes").addEventListener("input", (e) => {
       log.generalNotes = e.target.value;
       refreshPreview();
     });
 
     $("btnCopyReport").addEventListener("click", async () => {
+      if (isPropio) persistSessionToExHistory(session, log);
       const text = buildStarkyReport(session, log);
       try {
         await navigator.clipboard.writeText(text);

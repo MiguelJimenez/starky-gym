@@ -888,3 +888,80 @@ code {
   max-width: 90vw;
   text-align: center;
 }
+
+/* ===================== Sistema Propio UX (v5) ===================== */
+.badge-rir {
+  background: color-mix(in srgb, var(--ok) 18%, var(--surface-2));
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+}
+
+.badge-ss {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.ex-last-ref {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 5px 8px;
+}
+
+.ex-inputs-3 {
+  display: grid;
+  grid-template-columns: 1fr 82px 104px;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+@media (max-width: 420px) {
+  .ex-inputs-3 {
+    grid-template-columns: 1fr 76px 96px;
+  }
+}
+
+.semaforo-banner {
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 0.86rem;
+  line-height: 1.35;
+  border: 1px solid var(--border);
+}
+
+.semaforo-verde {
+  background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+}
+
+.semaforo-ambar {
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+}
+
+.semaforo-rojo {
+  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
+}
+
+.flags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.flag-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--surface-2);
+  padding: 6px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
