@@ -1409,7 +1409,7 @@
         refreshing = true;
         window.location.reload();
       });
-      const reg = await navigator.serviceWorker.register("./sw.js");
+      const reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
       reg.update().catch(() => {});
       await navigator.serviceWorker.ready;
       badge.textContent = "● Offline listo";
